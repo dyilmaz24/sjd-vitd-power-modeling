@@ -1,0 +1,157 @@
+---
+title: "Vitamin D × Sjögren’s: Power & Modeling Demo (Synthetic)"
+author: "Defne Yilmaz"
+date: "`r format(Sys.Date())`"
+output:
+  html_document:
+    toc: true
+    number_sections: true
+params:
+  seed: 42
+---
+
+```{r setup, message=FALSE, warning=FALSE}
+set.seed(params$seed)
+
+# Core packages
+library(dplyr)
+library(tidyr)
+library(lubridate)
+library(broom)
+library(car)          # vif
+library(pwr)          # pwr.f2.test
+library(DescTools)    # PseudoR2
+library(boot)         # cv.glm
+library(glmnet)       # LASSO/Ridge/EN
+library(kableExtra)
+
+# Nice-to-have (loaded only if installed)
+opt_pkgs <- c("tableone","flextable","officer","conflicted","fmsb","powerMediation","rms","genpwr","avengeme")
+invisible(lapply(opt_pkgs, function(p) if (requireNamespace(p, quietly = TRUE)) library(p, character.only = TRUE)))
+```
+
+# 1. Synthetic Data
+We simulate a case–control dataset roughly matching your analysis structure:
+- Binary outcome: `case` (0/1)
+- Predictor: standardized PRS-like variable `jiang_decrease_score_std`
+- Covariates: `Sex` (0/1) and PCs `PC1–PC5`
+- Sample size ≈ 4,000 (you can adjust)
+
+```{r data}
+n <- 4033
+Sex <- rbinom(n, 1, 0.65)                     # 0 = male, 1 = female (example)
+PCs <- replicate(5, rnorm(n, 0, 1))           # PC1..PC5
+colnames(PCs) <- paste0("PC", 1:5)
+
+# simulate PRS-like predictor (standardized)
+jiang_decrease_score_std <- scale(rnorm(n, 0, 1))[,1]
+
+# true log-odds: OR ~ 1.5 for PRS + small covariate effects
+beta0 <- -2.2
+beta_prs <- log(1.5)
+beta_sex <- log(1.1)
+beta_pcs <- rnorm(5, 0, 0.05)
+
+linpred <- beta0 + beta_prs*jiang_decrease_score_std + beta_sex*Sex + drop(PCs %*% beta_pcs)
+p <- 1/(1+exp(-linpred))
+case <- rbinom(n, 1, p)
+
+dat <- cbind.data.frame(case, jiang_decrease_score_std, Sex, PCs) |>
+  dplyr::mutate(case = as.integer(case))
+
+summary(dat$case)
+head(dat)
+```
+
+# 2. Logistic Regression + VIF + Pseudo-R²
+```{r logit}
+model <- glm(case ~ jiang_decrease_score_std + Sex + PC1 + PC2 + PC3 + PC4 + PC5,
+             family = binomial, data = dat)
+summary(model)
+
+# VIF (multicollinearity)
+vif_values <- car::vif(model)
+vif_values %>% kbl(caption = "VIF by Predictor") %>% kable_styling(full_width = FALSE)
+
+# Nagelkerke pseudo-R²
+nagelkerke <- DescTools::PseudoR2(model, which = "Nagelkerke")
+nagelkerke
+```
+
+# 3. Power Approximations (using f² from R²)
+These treat logistic as linear-ish for planning. For proper case–control power, use logistic-specific methods, but this gives a quick sanity check.
+
+```{r power_f2}
+R2 <- as.numeric(nagelkerke["Nagelkerke"])
+R2 <- ifelse(is.na(R2) || R2 <= 0, 0.004, R2)   # fallback tiny effect if needed
+f2 <- R2/(1 - R2)
+
+k <- 7                 # PRS + Sex + 5 PCs
+alpha <- 0.05
+target_power <- 0.90
+
+pwr_result <- pwr::pwr.f2.test(u = k, v = NULL, f2 = f2, sig.level = alpha, power = target_power)
+pwr_result
+```
+
+# 4. Cross-Validation Error (K-fold)
+```{r cv}
+# cv.glm expects a glm object formula; pass the data + model$call or re-fit inline
+cv_model <- boot::cv.glm(dat, glm(case ~ jiang_decrease_score_std + Sex + PC1 + PC2 + PC3 + PC4 + PC5,
+                                  family = binomial, data = dat),
+                         K = 10)
+cv_model$delta   # raw & adjusted CV error estimates
+```
+
+# 5. Regularization: LASSO / Ridge / Elastic Net
+```{r regularization, message=FALSE, warning=FALSE}
+X <- model.matrix(case ~ jiang_decrease_score_std + Sex + PC1 + PC2 + PC3 + PC4 + PC5, data = dat)[,-1]
+y <- dat$case
+
+# LASSO
+lasso_cv <- cv.glmnet(X, y, family = "binomial", alpha = 1, type.measure = "deviance")
+best_lambda_lasso <- lasso_cv$lambda.min
+lasso_model <- glmnet(X, y, family = "binomial", alpha = 1, lambda = best_lambda_lasso)
+coef(lasso_model)
+
+# Ridge
+ridge_cv <- cv.glmnet(X, y, family = "binomial", alpha = 0, type.measure = "deviance")
+best_lambda_ridge <- ridge_cv$lambda.min
+ridge_model <- glmnet(X, y, family = "binomial", alpha = 0, lambda = best_lambda_ridge)
+coef(ridge_model)
+
+# Elastic Net (alpha = 0.5)
+enet_cv <- cv.glmnet(X, y, family = "binomial", alpha = 0.5, type.measure = "deviance")
+best_lambda_enet <- enet_cv$lambda.min
+enet_model <- glmnet(X, y, family = "binomial", alpha = 0.5, lambda = best_lambda_enet)
+coef(enet_model)
+```
+
+# 6. Stepwise (demonstration)
+> For publication work I’d prefer penalization or information criteria over stepwise, but here’s a demo.
+
+```{r stepwise}
+step_model <- step(model, direction = "both", trace = 0)
+summary(step_model)
+```
+
+# 7. Sensitivity: Power vs. Small R²
+```{r sweep}
+R2_values <- c(0.001, 0.003, 0.005, 0.01)
+alpha <- 0.05
+target_power <- 0.80
+k <- 7
+
+out <- lapply(R2_values, function(R2){
+  f2 <- R2/(1 - R2)
+  res <- pwr::pwr.f2.test(u = k, f2 = f2, sig.level = alpha, power = target_power)
+  tibble(R2 = R2, required_total_n = ceiling(res$v + k + 1))
+}) |> bind_rows()
+
+out %>% kbl(caption = "Required N vs. Target R² (approximate)") %>% kable_styling(full_width = FALSE)
+```
+
+# 8. Notes
+- All data here are **synthetic**, generated in-document.
+- Replace `dat` with your real dataset and re-run the same chunks.
+- For case–control power with prevalence/ascertainment, consider logistic-specific calculators (e.g., `powerMediation::powerLogisticBin` or study-specific simulations).

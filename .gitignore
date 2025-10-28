@@ -1,0 +1,14 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+.DS_Store
+data/private/
+*.RData
+*.rds
+*.csv
+*.sav
+*.sas7bdat
+*.dta
+*.pdf
+*.docx
