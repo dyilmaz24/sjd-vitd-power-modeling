@@ -31,7 +31,7 @@ invisible(lapply(opt_pkgs, function(p) if (requireNamespace(p, quietly = TRUE)) 
 ```
 
 # 1. Synthetic Data
-We simulate a case–control dataset roughly matching your analysis structure:
+Simulating a case–control dataset:
 - Binary outcome: `case` (0/1)
 - Predictor: standardized PRS-like variable `jiang_decrease_score_std`
 - Covariates: `Sex` (0/1) and PCs `PC1–PC5`
@@ -154,4 +154,3 @@ out %>% kbl(caption = "Required N vs. Target R² (approximate)") %>% kable_styli
 # 8. Notes
 - All data here are **synthetic**, generated in-document.
 - Replace `dat` with your real dataset and re-run the same chunks.
-- For case–control power with prevalence/ascertainment, consider logistic-specific calculators (e.g., `powerMediation::powerLogisticBin` or study-specific simulations).
